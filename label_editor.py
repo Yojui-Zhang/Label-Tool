@@ -629,7 +629,6 @@ HTML = r"""<!doctype html>
         <h2>圖片繪圖</h2>
         <div class="tool-row">
           <select id="imageTool">
-            <option value="label">標註/移動</option>
             <option value="rect">方形</option>
             <option value="circle">圓形</option>
             <option value="brush">畫筆</option>
@@ -686,7 +685,7 @@ const state = {
   dragging: null,
   panning: null,
   drawMode: {active: false, start: null, current: null},
-  imageTool: 'label',
+  imageTool: 'rect',
   imageDirty: false,
   imageDrawing: null,
   imageSaveTimer: null,
@@ -1175,7 +1174,7 @@ function drawCanvas() {
     ctx.restore();
   }
 
-  if (state.imageDrawing && state.imageTool !== 'label') {
+  if (state.imageDrawing) {
     drawImageToolPreview(state.imageDrawing.current || state.imageDrawing.start);
   }
 }
@@ -1541,7 +1540,7 @@ function cursorForHit(hit) {
 }
 
 function updateHover(point) {
-  if (state.dragging || state.panning || state.drawMode.active || state.imageTool !== 'label') return;
+  if (state.dragging || state.panning || state.drawMode.active || state.imageDrawing) return;
   const hit = hitTest(point);
   if (!sameHit(hit, state.hovered)) {
     state.hovered = hit;
@@ -1643,6 +1642,7 @@ function drawImageToolPreview(previewPoint) {
 
 function beginImageDraw(point) {
   rememberImage();
+  setCursor('crosshair');
   state.imageDrawing = {
     start: point,
     current: point,
@@ -1764,18 +1764,18 @@ function beginPan(event) {
 
 viewport.addEventListener('mousedown', (event) => {
   state.mousePoint = canvasPoint(event);
-  if (event.button === 1 || event.button === 2) {
+  if (event.button === 2) {
+    event.preventDefault();
+    beginImageDraw(state.mousePoint);
+    return;
+  }
+  if (event.button === 1) {
     event.preventDefault();
     beginPan(event);
     return;
   }
   if (event.button !== 0) return;
   const point = canvasPoint(event);
-  if (state.imageTool !== 'label') {
-    event.preventDefault();
-    beginImageDraw(point);
-    return;
-  }
   if (state.drawMode.active) {
     handleDrawClick(point);
     return;
@@ -1937,11 +1937,9 @@ $('saveBtn').onclick = async () => {
 };
 $('imageTool').onchange = (event) => {
   state.imageTool = event.target.value;
-  state.drawMode = {active: false, start: null, current: null};
   state.imageDrawing = null;
-  state.hovered = null;
-  setCursor(state.imageTool === 'label' ? 'default' : 'crosshair');
-  setStatus(state.imageTool === 'label' ? '標註模式' : '圖片繪圖模式');
+  setCursor(cursorForHit(state.hovered));
+  setStatus(`右鍵繪圖: ${event.target.options[event.target.selectedIndex].textContent}`);
   renderAll();
 };
 $('deleteBtn').onclick = async () => {
@@ -2004,7 +2002,7 @@ window.addEventListener('keydown', (event) => {
   if (key === 'arrowdown' || key === 'd') loadItem(state.index + 1);
   if (key === 's') {
     event.preventDefault();
-    if (!state.item || state.imageTool !== 'label') return;
+    if (!state.item) return;
     state.drawMode = {active: true, start: null, current: null};
     state.hovered = null;
     setCursor('crosshair');
