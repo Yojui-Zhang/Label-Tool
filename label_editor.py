@@ -680,6 +680,7 @@ const state = {
   errors: [],
   selected: -1,
   hovered: null,
+  pendingKeypointToggle: null,
   config: {classes: {}},
   dirty: false,
   dragging: null,
@@ -1696,6 +1697,21 @@ function deleteObjectAt(index) {
   markDirty();
 }
 
+function toggleKeypointVisibility(hit) {
+  if (!hit || hit.type !== 'keypoint') return false;
+  const obj = state.objects[hit.object];
+  if (!obj) return false;
+  const kp = obj.keypoints[hit.keypoint];
+  if (!kp) return false;
+  remember();
+  kp.v = Number(kp.v) === 0 ? 1 : 0;
+  state.selected = hit.object;
+  state.hovered = {...hit};
+  setStatus(`keypoint #${hit.keypoint} v=${kp.v}`);
+  markDirty();
+  return true;
+}
+
 function copySelectedObject() {
   const sourceIndex = state.hovered ? state.hovered.object : state.selected;
   const obj = state.objects[sourceIndex];
@@ -1963,6 +1979,14 @@ $('deleteBtn').onclick = async () => {
 window.addEventListener('keydown', (event) => {
   const key = event.key.toLowerCase();
   const editing = Boolean(event.target && event.target.matches && event.target.matches('input, select, textarea'));
+  if (state.pendingKeypointToggle && key !== 'control') {
+    state.pendingKeypointToggle = null;
+  }
+  if (!editing && key === 'control' && !event.repeat && state.hovered && state.hovered.type === 'keypoint') {
+    state.pendingKeypointToggle = {...state.hovered};
+    event.preventDefault();
+    return;
+  }
   if ((event.ctrlKey || event.metaKey) && key === 's') {
     event.preventDefault();
     saveCurrentAll();
@@ -2015,6 +2039,20 @@ window.addEventListener('keydown', (event) => {
     setStatus('已取消新增物件');
     renderAll();
   }
+});
+
+window.addEventListener('keyup', (event) => {
+  const key = event.key.toLowerCase();
+  if (key !== 'control') return;
+  const pending = state.pendingKeypointToggle;
+  state.pendingKeypointToggle = null;
+  if (!pending) return;
+  event.preventDefault();
+  toggleKeypointVisibility(pending);
+});
+
+window.addEventListener('blur', () => {
+  state.pendingKeypointToggle = null;
 });
 
 loadInitial().catch((error) => {
