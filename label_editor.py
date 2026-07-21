@@ -36,6 +36,7 @@ DEFAULT_CONFIG = {
         "autosave": True,
         "newClass": 0,
         "keypointVisibility": 1,
+        "lineKeypointCount": 15,
         "keypoints": [],
     },
 }
@@ -278,6 +279,10 @@ def write_config(data: dict) -> dict:
         keypoint_visibility = int(float(defaults.get("keypointVisibility", DEFAULT_CONFIG["defaults"]["keypointVisibility"])))
     except (TypeError, ValueError):
         keypoint_visibility = DEFAULT_CONFIG["defaults"]["keypointVisibility"]
+    try:
+        line_keypoint_count = int(float(defaults.get("lineKeypointCount", DEFAULT_CONFIG["defaults"]["lineKeypointCount"])))
+    except (TypeError, ValueError):
+        line_keypoint_count = DEFAULT_CONFIG["defaults"]["lineKeypointCount"]
 
     keypoints = []
     for item in defaults.get("keypoints", []):
@@ -294,6 +299,7 @@ def write_config(data: dict) -> dict:
         "autosave": bool(defaults.get("autosave", DEFAULT_CONFIG["defaults"]["autosave"])),
         "newClass": new_class,
         "keypointVisibility": max(0, min(2, keypoint_visibility)),
+        "lineKeypointCount": max(2, min(200, line_keypoint_count)),
         "keypoints": keypoints,
     }
     result = {"classes": cleaned, "defaults": cleaned_defaults}
@@ -393,6 +399,11 @@ HTML = r"""<!doctype html>
       color: #fff;
       background: var(--danger);
       border-color: var(--danger);
+    }
+    button.toggle-active {
+      color: #fff;
+      background: #1f7a4d;
+      border-color: #1f7a4d;
     }
     button:disabled {
       opacity: .45;
@@ -612,6 +623,7 @@ HTML = r"""<!doctype html>
         <h2>物件</h2>
         <div class="row">
           <button id="addObjBtn">新增物件</button>
+          <button id="lineObjBtn" title="線段標記 (L)">線段標記</button>
           <button id="copyObjBtn">複製物件</button>
           <button id="pasteObjBtn">貼上物件</button>
           <button id="removeObjBtn">移除物件</button>
@@ -686,6 +698,7 @@ const state = {
   dragging: null,
   panning: null,
   drawMode: {active: false, start: null, current: null},
+  lineMode: {active: false, points: [], current: null},
   imageTool: 'rect',
   imageDirty: false,
   imageDrawing: null,
@@ -739,6 +752,8 @@ function ensureDefaults() {
   if (typeof defaults.autosave !== 'boolean') defaults.autosave = true;
   if (!Number.isFinite(Number(defaults.newClass))) defaults.newClass = 0;
   if (!Number.isFinite(Number(defaults.keypointVisibility))) defaults.keypointVisibility = 1;
+  if (!Number.isFinite(Number(defaults.lineKeypointCount))) defaults.lineKeypointCount = 15;
+  defaults.lineKeypointCount = Math.max(2, Math.min(200, Math.round(Number(defaults.lineKeypointCount))));
   if (!Array.isArray(defaults.keypoints)) defaults.keypoints = [];
   return defaults;
 }
@@ -772,6 +787,7 @@ function restoreSnapshot(snap) {
   state.selected = Math.min(snap.selected, state.objects.length - 1);
   state.hovered = null;
   state.drawMode = {active: false, start: null, current: null};
+  state.lineMode = {active: false, points: [], current: null};
 }
 
 function restoreImage(entry) {
@@ -980,6 +996,7 @@ async function loadItem(index) {
   state.selected = state.objects.length ? 0 : -1;
   state.hovered = null;
   state.drawMode = {active: false, start: null, current: null};
+  state.lineMode = {active: false, points: [], current: null};
   state.imageDrawing = null;
   state.mousePoint = null;
   state.imageDirty = false;
@@ -1100,6 +1117,12 @@ function darkenColor(hex, amount = 0.32) {
   return `#${darker.map((part) => part.toString(16).padStart(2, '0')).join('')}`;
 }
 
+function shouldDrawKeypointCurve(obj) {
+  if (!obj || !Array.isArray(obj.keypoints) || obj.keypoints.length < 2) return false;
+  const info = classInfo(obj.cls);
+  return obj.shape === 'line' || (Number(obj.cls) === 0 && /車道線|lane|line/i.test(info.name));
+}
+
 function drawCanvas() {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   if (imageLayer.width && imageLayer.height) {
@@ -1128,6 +1151,11 @@ function drawCanvas() {
     ctx.fillRect(p.x1, p.y1, p.x2 - p.x1, p.y2 - p.y1);
     ctx.globalAlpha = 1;
     drawLabel(`${idx + 1}. ${info.name} (${obj.cls})`, p.x1, p.y1 - 4, color);
+
+    if (shouldDrawKeypointCurve(obj)) {
+      const curvePoints = obj.keypoints.map((kp) => ({x: kp.x * canvas.width, y: kp.y * canvas.height}));
+      drawCurveSamples(curvePoints, color, {width: active ? 4 : 3, alpha: active ? 0.95 : 0.78, steps: 12});
+    }
 
     obj.keypoints.forEach((kp, kpIdx) => {
       const x = kp.x * canvas.width;
@@ -1174,6 +1202,8 @@ function drawCanvas() {
     ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
     ctx.restore();
   }
+
+  drawLineModePreview();
 
   if (state.imageDrawing) {
     drawImageToolPreview(state.imageDrawing.current || state.imageDrawing.start);
@@ -1320,6 +1350,10 @@ function renderDefaults() {
       <label>v</label>
       <input id="defaultKpV" type="number" min="0" max="2" step="1" value="${defaults.keypointVisibility}">
     </div>
+    <div class="row">
+      <label>線段 kp</label>
+      <input id="defaultLineKpCount" type="number" min="2" max="200" step="1" value="${defaults.lineKeypointCount}">
+    </div>
     <div class="kps" id="defaultKpPanel"></div>
     <div class="row">
       <button id="addDefaultKpBtn">新增相對 keypoint</button>
@@ -1351,6 +1385,10 @@ function renderDefaults() {
   };
   $('defaultKpV').onchange = (event) => {
     defaults.keypointVisibility = Math.max(0, Math.min(2, Number(event.target.value || 0)));
+    renderAll();
+  };
+  $('defaultLineKpCount').onchange = (event) => {
+    defaults.lineKeypointCount = Math.max(2, Math.min(200, Math.round(Number(event.target.value || 15))));
     renderAll();
   };
   $('addDefaultKpBtn').onclick = () => {
@@ -1465,6 +1503,9 @@ function renderAll() {
   $('redoBtn').disabled = !state.redoStack.length;
   $('saveBtn').disabled = !state.item || state.saving;
   $('deleteBtn').disabled = !state.item;
+  $('lineObjBtn').disabled = !state.item;
+  $('lineObjBtn').classList.toggle('toggle-active', Boolean(state.lineMode.active));
+  $('lineObjBtn').textContent = state.lineMode.active ? '線段標記中' : '線段標記';
   $('copyObjBtn').disabled = !state.objects[state.selected];
   $('pasteObjBtn').disabled = !state.clipboardObject;
 }
@@ -1533,7 +1574,7 @@ function sameHit(a, b) {
 }
 
 function cursorForHit(hit) {
-  if (!hit) return state.drawMode.active ? 'crosshair' : 'default';
+  if (!hit) return state.drawMode.active || state.lineMode.active ? 'crosshair' : 'default';
   if (hit.type === 'keypoint') return 'grab';
   if (hit.type === 'move') return 'move';
   if (hit.type === 'resize') return `${hit.handle}-resize`;
@@ -1541,7 +1582,7 @@ function cursorForHit(hit) {
 }
 
 function updateHover(point) {
-  if (state.dragging || state.panning || state.drawMode.active || state.imageDrawing) return;
+  if (state.dragging || state.panning || state.drawMode.active || state.lineMode.active || state.imageDrawing) return;
   const hit = hitTest(point);
   if (!sameHit(hit, state.hovered)) {
     state.hovered = hit;
@@ -1594,6 +1635,292 @@ function handleDrawClick(point) {
   state.selected = state.objects.length - 1;
   state.hovered = {type: 'move', object: state.selected};
   setStatus('已新增物件');
+  markDirty();
+}
+
+function lineKeypointCount() {
+  const defaults = ensureDefaults();
+  return Math.max(2, Math.min(200, Math.round(Number(defaults.lineKeypointCount) || 15)));
+}
+
+function catmullRomPoint(p0, p1, p2, p3, t) {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return {
+    x: 0.5 * ((2 * p1.x) + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3),
+    y: 0.5 * ((2 * p1.y) + (-p0.y + p2.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3),
+  };
+}
+
+function curveSamples(points, stepsPerSegment = 32) {
+  const clean = points
+    .filter((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y))
+    .map((p) => clampPointToImage(p));
+  if (clean.length <= 1) return clean;
+  const samples = [];
+  const steps = Math.max(2, Math.round(stepsPerSegment));
+  for (let i = 0; i < clean.length - 1; i += 1) {
+    const p0 = clean[Math.max(0, i - 1)];
+    const p1 = clean[i];
+    const p2 = clean[i + 1];
+    const p3 = clean[Math.min(clean.length - 1, i + 2)];
+    for (let step = 0; step <= steps; step += 1) {
+      if (i > 0 && step === 0) continue;
+      const t = step / steps;
+      const point = clean.length === 2
+        ? {x: p1.x + (p2.x - p1.x) * t, y: p1.y + (p2.y - p1.y) * t}
+        : catmullRomPoint(p0, p1, p2, p3, t);
+      samples.push(clampPointToImage(point));
+    }
+  }
+  return samples;
+}
+
+function drawCurveSamples(points, color, options = {}) {
+  const samples = curveSamples(points, options.steps || 32);
+  if (samples.length < 2) return;
+  ctx.save();
+  if (options.dash) ctx.setLineDash(options.dash);
+  ctx.globalAlpha = options.alpha || 1;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = options.width || 3;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(samples[0].x, samples[0].y);
+  samples.slice(1).forEach((p) => ctx.lineTo(p.x, p.y));
+  ctx.stroke();
+  ctx.restore();
+}
+
+function pointAtY(samples, targetY, pathRatio) {
+  const wantedIndex = pathRatio * Math.max(1, samples.length - 1);
+  let best = null;
+  let bestScore = Infinity;
+  for (let i = 0; i < samples.length - 1; i += 1) {
+    const a = samples[i];
+    const b = samples[i + 1];
+    const low = Math.min(a.y, b.y) - 1e-6;
+    const high = Math.max(a.y, b.y) + 1e-6;
+    if (targetY < low || targetY > high) continue;
+    const denom = b.y - a.y;
+    const t = Math.abs(denom) < 1e-6 ? clamp(wantedIndex - i) : clamp((targetY - a.y) / denom);
+    const pathIndex = i + t;
+    const score = Math.abs(pathIndex - wantedIndex);
+    if (score < bestScore) {
+      bestScore = score;
+      best = {
+        x: a.x + (b.x - a.x) * t,
+        y: targetY,
+      };
+    }
+  }
+  if (best) return clampPointToImage(best);
+
+  let closest = samples[0];
+  let closestDelta = Math.abs(samples[0].y - targetY);
+  samples.slice(1).forEach((sample) => {
+    const delta = Math.abs(sample.y - targetY);
+    if (delta < closestDelta) {
+      closest = sample;
+      closestDelta = delta;
+    }
+  });
+  return clampPointToImage({...closest});
+}
+
+function sampleCurveByY(samples, count, first, last) {
+  const minY = Math.min(first.y, last.y);
+  const maxY = Math.max(first.y, last.y);
+  const pathYAsc = first.y <= last.y;
+  const result = [];
+  for (let i = 0; i < count; i += 1) {
+    const ratio = count === 1 ? 0 : i / (count - 1);
+    const targetY = minY + (maxY - minY) * ratio;
+    result.push(pointAtY(samples, targetY, pathYAsc ? ratio : 1 - ratio));
+  }
+  return result.sort((a, b) => (a.y - b.y) || (a.x - b.x));
+}
+
+function sampleCurveByDistance(samples, count) {
+  if (!samples.length) return [];
+  const distances = [0];
+  for (let i = 1; i < samples.length; i += 1) {
+    distances.push(distances[i - 1] + Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y));
+  }
+  const total = distances[distances.length - 1];
+  if (total < 1e-6) return Array.from({length: count}, () => ({...samples[0]}));
+  const result = [];
+  let seg = 1;
+  for (let i = 0; i < count; i += 1) {
+    const target = total * (count === 1 ? 0 : i / (count - 1));
+    while (seg < distances.length - 1 && distances[seg] < target) seg += 1;
+    const prevDist = distances[seg - 1];
+    const nextDist = distances[seg];
+    const t = nextDist > prevDist ? (target - prevDist) / (nextDist - prevDist) : 0;
+    const a = samples[seg - 1];
+    const b = samples[seg];
+    result.push({
+      x: a.x + (b.x - a.x) * t,
+      y: a.y + (b.y - a.y) * t,
+    });
+  }
+  return result.sort((a, b) => (a.y - b.y) || (a.x - b.x));
+}
+
+function keypointPixelsFromLine(points, count = lineKeypointCount()) {
+  const samples = curveSamples(points, 48);
+  if (!samples.length) return [];
+  const first = points[0];
+  const last = points[points.length - 1];
+  if (Math.abs(first.y - last.y) >= 1) {
+    return sampleCurveByY(samples, count, first, last);
+  }
+  return sampleCurveByDistance(samples, count);
+}
+
+function boxFromPixelPoints(points) {
+  if (!points.length || !canvas.width || !canvas.height) return null;
+  const xs = points.map((p) => clampPointToImage(p).x);
+  const ys = points.map((p) => clampPointToImage(p).y);
+  let x1 = clamp(Math.min(...xs) / canvas.width);
+  let x2 = clamp(Math.max(...xs) / canvas.width);
+  let y1 = clamp(Math.min(...ys) / canvas.height);
+  let y2 = clamp(Math.max(...ys) / canvas.height);
+  if (x2 - x1 < 0.001) {
+    const cx = (x1 + x2) / 2;
+    x1 = Math.max(0, Math.min(0.999, cx - 0.0005));
+    x2 = x1 + 0.001;
+  }
+  if (y2 - y1 < 0.001) {
+    const cy = (y1 + y2) / 2;
+    y1 = Math.max(0, Math.min(0.999, cy - 0.0005));
+    y2 = y1 + 0.001;
+  }
+  return {cx: x1 + (x2 - x1) / 2, cy: y1 + (y2 - y1) / 2, w: x2 - x1, h: y2 - y1};
+}
+
+function lineObjectFromPoints(points) {
+  const count = lineKeypointCount();
+  const keypointsPx = keypointPixelsFromLine(points, count);
+  if (keypointsPx.length < 2 || !canvas.width || !canvas.height) return null;
+  const samples = curveSamples(points, 48);
+  const box = boxFromPixelPoints(samples.concat(keypointsPx));
+  if (!box) return null;
+  const defaults = ensureDefaults();
+  return {
+    shape: 'line',
+    cls: Number(defaults.newClass),
+    box,
+    keypoints: keypointsPx.map((point) => ({
+      x: clamp(point.x / canvas.width),
+      y: clamp(point.y / canvas.height),
+      v: Number(defaults.keypointVisibility),
+    })),
+  };
+}
+
+function drawLineModePreview() {
+  const draft = state.lineMode;
+  if (!draft.active) return;
+  const points = draft.points;
+  const info = classInfo(ensureDefaults().newClass);
+  const color = info.color;
+  const hasGhost = points.length && draft.current && Math.hypot(draft.current.x - points[points.length - 1].x, draft.current.y - points[points.length - 1].y) > 0.5;
+  if (hasGhost) {
+    drawCurveSamples(points.concat([draft.current]), color, {dash: [8, 6], alpha: 0.45, width: 2});
+  }
+  if (points.length >= 2) {
+    drawCurveSamples(points, color, {width: 4});
+    keypointPixelsFromLine(points).forEach((point, idx) => {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, 4, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#111820';
+      ctx.font = '11px system-ui, sans-serif';
+      ctx.fillText(String(idx), point.x + 6, point.y - 6);
+      ctx.restore();
+    });
+  }
+  points.forEach((point, idx) => {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, 6, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '12px system-ui, sans-serif';
+    ctx.fillText(String(idx + 1), point.x + 8, point.y + 4);
+    ctx.restore();
+  });
+}
+
+function beginLineMode() {
+  if (!state.item) return;
+  state.drawMode = {active: false, start: null, current: null};
+  state.lineMode = {active: true, points: [], current: null};
+  state.imageDrawing = null;
+  state.dragging = null;
+  state.panning = null;
+  state.hovered = null;
+  setCursor('crosshair');
+  setStatus(`線段標記：左鍵加點，空格建立 (${lineKeypointCount()} kp)`);
+  renderAll();
+}
+
+function cancelLineMode(message = '已取消線段標記') {
+  state.lineMode = {active: false, points: [], current: null};
+  setCursor('default');
+  setStatus(message);
+  renderAll();
+}
+
+function addLinePoint(point) {
+  if (!state.lineMode.active) return;
+  const next = clampPointToImage(point);
+  state.lineMode.points.push(next);
+  state.lineMode.current = next;
+  setStatus(`線段標記：${state.lineMode.points.length} 點，空格建立`);
+  renderAll();
+}
+
+function removeLastLinePoint() {
+  if (!state.lineMode.active) return;
+  state.lineMode.points.pop();
+  state.lineMode.current = state.lineMode.points[state.lineMode.points.length - 1] || null;
+  setStatus(`線段標記：${state.lineMode.points.length} 點，空格建立`);
+  renderAll();
+}
+
+function finishLineMode() {
+  if (!state.lineMode.active) return;
+  const points = state.lineMode.points.slice();
+  if (points.length < 2) {
+    setStatus('線段至少需要 2 點');
+    renderAll();
+    return;
+  }
+  const obj = lineObjectFromPoints(points);
+  if (!obj) {
+    setStatus('無法建立線段物件');
+    renderAll();
+    return;
+  }
+  remember();
+  state.lineMode = {active: false, points: [], current: null};
+  state.objects.push(obj);
+  state.selected = state.objects.length - 1;
+  state.hovered = {type: 'move', object: state.selected};
+  setCursor(cursorForHit(state.hovered));
+  setStatus(`已新增線段物件 (${obj.keypoints.length} kp)`);
   markDirty();
 }
 
@@ -1719,6 +2046,7 @@ function copySelectedObject() {
   const x1 = obj.box.cx - obj.box.w / 2;
   const y1 = obj.box.cy - obj.box.h / 2;
   state.clipboardObject = {
+    shape: obj.shape,
     cls: obj.cls,
     w: obj.box.w,
     h: obj.box.h,
@@ -1751,6 +2079,7 @@ function pasteCopiedObject() {
   const x1 = cx - w / 2;
   const y1 = cy - h / 2;
   const obj = {
+    shape: clip.shape,
     cls: clip.cls,
     box: {cx, cy, w, h},
     keypoints: clip.keypoints.map((kp) => ({
@@ -1780,6 +2109,15 @@ function beginPan(event) {
 
 viewport.addEventListener('mousedown', (event) => {
   state.mousePoint = canvasPoint(event);
+  if (state.lineMode.active) {
+    event.preventDefault();
+    if (event.button === 1) {
+      beginPan(event);
+    } else if (event.button === 0) {
+      addLinePoint(state.mousePoint);
+    }
+    return;
+  }
   if (event.button === 2) {
     event.preventDefault();
     beginImageDraw(state.mousePoint);
@@ -1824,6 +2162,11 @@ window.addEventListener('mousemove', (event) => {
   if (isPointerInViewport(event)) {
     const point = canvasPoint(event);
     state.mousePoint = point;
+    if (state.lineMode.active) {
+      state.lineMode.current = clampPointToImage(point);
+      renderAll();
+      return;
+    }
     if (state.drawMode.active && state.drawMode.start) {
       state.drawMode.current = point;
       renderAll();
@@ -1849,8 +2192,7 @@ window.addEventListener('mousemove', (event) => {
     kp.x = cleanNumber(point.x / canvas.width, kp.x);
     kp.y = cleanNumber(point.y / canvas.height, kp.y);
   } else if (drag.type === 'move') {
-    obj.box.cx = Math.max(obj.box.w / 2, Math.min(1 - obj.box.w / 2, obj.box.cx + dx));
-    obj.box.cy = Math.max(obj.box.h / 2, Math.min(1 - obj.box.h / 2, obj.box.cy + dy));
+    moveObjectWithKeypoints(obj, dx, dy);
   } else if (drag.type === 'resize') {
     resizeBox(obj, drag.handle, point.x / canvas.width, point.y / canvas.height);
   }
@@ -1867,7 +2209,7 @@ window.addEventListener('mouseup', (event) => {
 });
 
 viewport.addEventListener('mouseleave', () => {
-  if (state.dragging || state.panning || state.drawMode.active || state.imageDrawing) return;
+  if (state.dragging || state.panning || state.drawMode.active || state.lineMode.active || state.imageDrawing) return;
   state.hovered = null;
   setCursor('default');
   renderAll();
@@ -1890,11 +2232,33 @@ viewport.addEventListener('contextmenu', (event) => {
   event.preventDefault();
 });
 
+function moveObjectWithKeypoints(obj, dx, dy) {
+  const prevCx = obj.box.cx;
+  const prevCy = obj.box.cy;
+  obj.box.cx = Math.max(obj.box.w / 2, Math.min(1 - obj.box.w / 2, obj.box.cx + dx));
+  obj.box.cy = Math.max(obj.box.h / 2, Math.min(1 - obj.box.h / 2, obj.box.cy + dy));
+  const actualDx = obj.box.cx - prevCx;
+  const actualDy = obj.box.cy - prevCy;
+  obj.keypoints.forEach((kp) => {
+    kp.x = clamp(kp.x + actualDx);
+    kp.y = clamp(kp.y + actualDy);
+  });
+}
+
 function resizeBox(obj, handle, x, y) {
   let x1 = obj.box.cx - obj.box.w / 2;
   let y1 = obj.box.cy - obj.box.h / 2;
   let x2 = obj.box.cx + obj.box.w / 2;
   let y2 = obj.box.cy + obj.box.h / 2;
+  const oldX1 = x1;
+  const oldY1 = y1;
+  const oldW = Math.max(0.001, obj.box.w);
+  const oldH = Math.max(0.001, obj.box.h);
+  const keypointRatios = obj.keypoints.map((kp) => ({
+    kp,
+    rx: (kp.x - oldX1) / oldW,
+    ry: (kp.y - oldY1) / oldH,
+  }));
   if (handle.includes('w')) x1 = cleanNumber(x, x1);
   if (handle.includes('e')) x2 = cleanNumber(x, x2);
   if (handle.includes('n')) y1 = cleanNumber(y, y1);
@@ -1905,6 +2269,10 @@ function resizeBox(obj, handle, x, y) {
   obj.box.h = Math.max(0.001, y2 - y1);
   obj.box.cx = x1 + obj.box.w / 2;
   obj.box.cy = y1 + obj.box.h / 2;
+  keypointRatios.forEach(({kp, rx, ry}) => {
+    kp.x = clamp(x1 + obj.box.w * rx);
+    kp.y = clamp(y1 + obj.box.h * ry);
+  });
 }
 
 $('prevBtn').onclick = () => loadItem(state.index - 1);
@@ -1927,6 +2295,10 @@ $('addObjBtn').onclick = () => {
   state.hovered = {type: 'move', object: state.selected};
   setStatus('已新增物件');
   markDirty();
+};
+$('lineObjBtn').onclick = () => {
+  if (state.lineMode.active) cancelLineMode();
+  else beginLineMode();
 };
 $('removeObjBtn').onclick = () => {
   deleteObjectAt(state.selected);
@@ -1960,7 +2332,6 @@ $('imageTool').onchange = (event) => {
 };
 $('deleteBtn').onclick = async () => {
   if (!state.item) return;
-  if (!confirm(`將 ${state.item.stem} 的 image/label 移到 Trash？`)) return;
   const deletedIndex = state.index;
   const data = await api('/api/delete', {method: 'POST', body: JSON.stringify({stem: state.item.stem})});
   state.records = data.records;
@@ -2014,6 +2385,25 @@ window.addEventListener('keydown', (event) => {
     return;
   }
   if (editing) return;
+  if (state.lineMode.active) {
+    if (key === ' ') {
+      event.preventDefault();
+      finishLineMode();
+      return;
+    }
+    if (key === 'escape') {
+      event.preventDefault();
+      cancelLineMode();
+      return;
+    }
+    if (key === 'backspace' || key === 'delete') {
+      event.preventDefault();
+      removeLastLinePoint();
+      return;
+    }
+    event.preventDefault();
+    return;
+  }
   if (key === 'q' || key === 'delete') {
     const objectIndex = state.hovered ? state.hovered.object : -1;
     if (objectIndex >= 0) {
@@ -2024,10 +2414,16 @@ window.addEventListener('keydown', (event) => {
   }
   if (key === 'arrowup' || key === 'a') loadItem(state.index - 1);
   if (key === 'arrowdown' || key === 'd') loadItem(state.index + 1);
+  if (key === 'l') {
+    event.preventDefault();
+    beginLineMode();
+    return;
+  }
   if (key === 's') {
     event.preventDefault();
     if (!state.item) return;
     state.drawMode = {active: true, start: null, current: null};
+    state.lineMode = {active: false, points: [], current: null};
     state.hovered = null;
     setCursor('crosshair');
     setStatus('選擇左上點');
